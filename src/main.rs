@@ -2203,6 +2203,11 @@ Make sure seatd/logind is running and you're on an active VT."
     // `last_activity` is refreshed by any key or mouse event, and `screen_off`
     // tracks whether we blanked the screen ourselves.
     let blank_after = Duration::from_secs(cfg.display.blank_after_secs);
+    if blank_after.is_zero() {
+        info!("Screen blanking disabled (display.blank_after_secs = 0)");
+    } else {
+        info!("Screen blanking after {}s idle", blank_after.as_secs());
+    }
     let mut last_activity = std::time::Instant::now();
     let mut screen_off = false;
 
