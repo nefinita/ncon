@@ -2202,7 +2202,7 @@ Make sure seatd/logind is running and you're on an active VT."
     // Screen blanking (DPMS). `blank_after` is the idle timeout (0 disables),
     // `last_activity` is refreshed by any key or mouse event, and `screen_off`
     // tracks whether we blanked the screen ourselves.
-    let blank_after = Duration::from_secs(cfg.display.blank_after_secs);
+    let mut blank_after = Duration::from_secs(cfg.display.blank_after_secs);
     if blank_after.is_zero() {
         info!("Screen blanking disabled (display.blank_after_secs = 0)");
     } else {
@@ -2728,6 +2728,23 @@ Make sure seatd/logind is running and you're on an active VT."
 
                 // Update IME disable app list
                 cfg = new_cfg;
+
+                // Values that are snapshotted before the loop have to be derived
+                // again here, otherwise a config edit silently needs a restart
+                // (blank_after is only read once, before the main loop).
+                info!(
+                    "Config reload: display.blank_after_secs = {}",
+                    cfg.display.blank_after_secs
+                );
+                let reloaded_blank_after = Duration::from_secs(cfg.display.blank_after_secs);
+                if reloaded_blank_after != blank_after {
+                    blank_after = reloaded_blank_after;
+                    if blank_after.is_zero() {
+                        info!("Screen blanking disabled (display.blank_after_secs = 0)");
+                    } else {
+                        info!("Screen blanking after {}s idle", blank_after.as_secs());
+                    }
+                }
 
                 info!("Config reload complete");
                 needs_redraw = true;
