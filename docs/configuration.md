@@ -111,6 +111,10 @@ prefer_external = true       # Prefer external monitors (HDMI/DP) over internal
 auto_switch = true           # Auto-switch on hotplug connect/disconnect
 blank_after_secs = 600       # Turn the screen off (DPMS standby) after 600s without
                              # input; 0 disables. Any key or mouse event wakes it.
+preferred_mode = "1920x1080@60"  # Mode to program. Omit for the EDID preferred mode;
+                             # only advertised modes are used, an unavailable refresh
+                             # rate falls back to the closest one at the same size.
+                             # Applied on start and on display hotplug.
 
 [drm]
 device = "auto"              # "auto" probes each GPU and selects one with a connected display

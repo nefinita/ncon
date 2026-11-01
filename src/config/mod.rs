@@ -290,6 +290,13 @@ pub struct DisplayOutputConfig {
     /// 0 disables it. Any key or mouse event turns it back on, and it is always
     /// restored when ncon releases the VT or exits.
     pub blank_after_secs: u64,
+    /// Requested display mode, e.g. `"1920x1080@60"` or `"1920x1080"`.
+    ///
+    /// `None`/empty keeps the connector's EDID preferred mode. Only modes the
+    /// connector advertises are considered; an unavailable refresh rate falls
+    /// back to the closest one at the same size (with a warning). Takes effect
+    /// on the next ncon start / display hotplug.
+    pub preferred_mode: Option<String>,
 }
 
 impl Default for DisplayOutputConfig {
@@ -298,6 +305,7 @@ impl Default for DisplayOutputConfig {
             prefer_external: true,
             auto_switch: true,
             blank_after_secs: 600,
+            preferred_mode: None,
         }
     }
 }
@@ -1402,6 +1410,8 @@ ime_disabled_apps = ["vim", "nvim", "vi", "vimdiff", "emacs", "nano", "less", "m
 # blank_after_secs = 600    # Turn the screen off (DPMS standby) after N seconds
 #                           # without input; 0 disables. Any key or mouse event
 #                           # wakes it, and ncon restores it when leaving the VT.
+# preferred_mode = "1920x1080@60"  # Request a specific mode; omit for the EDID
+#                           # preferred mode. Needs a restart / display hotplug.
 #
 # Connector priority (when prefer_external = true):
 #   HDMI > DisplayPort > DVI > VGA > eDP (internal)

@@ -6,7 +6,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use drm::control::{connector, crtc, framebuffer, Device as ControlDevice, Mode};
-use log::{debug, info};
+use log::{debug, info, warn};
 
 use super::device::Device;
 use super::hdr::{self, HdrCapabilities};
@@ -25,14 +25,18 @@ pub struct DisplayConfig {
 impl DisplayConfig {
     /// Auto-detect connected display and get configuration
     pub fn auto_detect(device: &Device) -> Result<Self> {
-        Self::detect_with_preference(device, false)
+        Self::detect_with_preference(device, false, None)
     }
 
     /// Detect display with external monitor preference
     ///
     /// When prefer_external is true, external connectors (HDMI, DP, etc.)
     /// are prioritized over internal displays (eDP, LVDS).
-    pub fn detect_with_preference(device: &Device, prefer_external: bool) -> Result<Self> {
+    pub fn detect_with_preference(
+        device: &Device,
+        prefer_external: bool,
+        preferred_mode: Option<&str>,
+    ) -> Result<Self> {
         let (connector_handle, connector_info) =
             device.find_preferred_connector(prefer_external)?;
 
@@ -42,7 +46,7 @@ impl DisplayConfig {
             connector_info.interface()
         );
 
-        Self::from_connector(device, connector_handle, &connector_info)
+        Self::from_connector(device, connector_handle, &connector_info, preferred_mode)
     }
 
     /// Create DisplayConfig from a specific connector
@@ -50,6 +54,7 @@ impl DisplayConfig {
         device: &Device,
         connector_handle: connector::Handle,
         connector_info: &connector::Info,
+        preferred_mode: Option<&str>,
     ) -> Result<Self> {
         let (crtc_handle, _crtc_info) = device.find_crtc_for_connector(connector_info)?;
         info!("CRTC: {:?}", crtc_handle);
@@ -59,14 +64,7 @@ impl DisplayConfig {
             bail!("No available display modes");
         }
 
-        let mode = modes
-            .iter()
-            .find(|m| {
-                m.mode_type()
-                    .contains(drm::control::ModeTypeFlags::PREFERRED)
-            })
-            .or_else(|| modes.first())
-            .cloned()
+        let mode = Self::resolve_mode(&modes, preferred_mode)
             .ok_or_else(|| anyhow!("Failed to select display mode"))?;
 
         let (width, height) = mode.size();
@@ -84,6 +82,109 @@ impl DisplayConfig {
             height: height as u32,
             hdr,
         })
+    }
+
+    /// Pick the mode to program.
+    ///
+    /// Without a request this is the connector's EDID preferred mode. With
+    /// `[display] preferred_mode = "1920x1080@60"` (or just `"1920x1080"`) the
+    /// advertised mode list is searched instead; when the requested refresh
+    /// rate is not offered, the closest one at the same size is used and a
+    /// warning names the substitution so it is visible in the journal.
+    fn resolve_mode(modes: &[Mode], requested: Option<&str>) -> Option<Mode> {
+        let edid_preferred = modes
+            .iter()
+            .find(|m| {
+                m.mode_type()
+                    .contains(drm::control::ModeTypeFlags::PREFERRED)
+            })
+            .or_else(|| modes.first())
+            .cloned();
+
+        let Some(spec) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+            return edid_preferred;
+        };
+
+        let (size, refresh) = match spec.split_once('@') {
+            Some((size, refresh)) => {
+                let refresh = refresh.trim().trim_end_matches("Hz").trim();
+                match refresh.parse::<u32>() {
+                    Ok(r) => (size.trim(), Some(r)),
+                    Err(_) => {
+                        warn!(
+                            "display.preferred_mode {:?}: bad refresh rate, keeping the EDID preferred mode",
+                            spec
+                        );
+                        return edid_preferred;
+                    }
+                }
+            }
+            None => (spec, None),
+        };
+
+        let Some((w, h)) = size.split_once(['x', 'X', '*']) else {
+            warn!(
+                "display.preferred_mode {:?}: expected WxH or WxH@Hz, keeping the EDID preferred mode",
+                spec
+            );
+            return edid_preferred;
+        };
+        let (Ok(want_w), Ok(want_h)) = (w.trim().parse::<u16>(), h.trim().parse::<u16>()) else {
+            warn!(
+                "display.preferred_mode {:?}: expected WxH or WxH@Hz, keeping the EDID preferred mode",
+                spec
+            );
+            return edid_preferred;
+        };
+
+        let mut same_size: Vec<&Mode> = modes
+            .iter()
+            .filter(|m| {
+                let (mw, mh) = m.size();
+                mw == want_w && mh == want_h
+            })
+            .collect();
+
+        if same_size.is_empty() {
+            warn!(
+                "display.preferred_mode {:?}: connector does not offer {}x{}, keeping the EDID preferred mode",
+                spec, want_w, want_h
+            );
+            return edid_preferred;
+        }
+
+        let Some(want_refresh) = refresh else {
+            same_size.sort_by_key(|m| std::cmp::Reverse(m.vrefresh()));
+            return same_size.first().map(|m| (*m).clone());
+        };
+
+        if let Some(exact) = same_size.iter().find(|m| m.vrefresh() == want_refresh) {
+            info!(
+                "Using display.preferred_mode: {}x{}@{}Hz",
+                want_w, want_h, want_refresh
+            );
+            return Some((*exact).clone());
+        }
+
+        same_size.sort_by_key(|m| m.vrefresh().abs_diff(want_refresh));
+        let substitute = same_size.first()?;
+        let (sw, sh) = substitute.size();
+        let available: Vec<String> = same_size
+            .iter()
+            .map(|m| format!("{}Hz", m.vrefresh()))
+            .collect();
+        warn!(
+            "display.preferred_mode {:?}: {}x{}@{}Hz is not advertised, using {}x{}@{}Hz instead (available: {})",
+            spec,
+            want_w,
+            want_h,
+            want_refresh,
+            sw,
+            sh,
+            substitute.vrefresh(),
+            available.join(", ")
+        );
+        Some((*substitute).clone())
     }
 
     /// Check if this config uses an external connector

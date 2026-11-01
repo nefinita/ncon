@@ -1620,8 +1620,12 @@ Make sure seatd/logind is running and you're on an active VT."
 
     // Detect display configuration (prefer external monitors if configured)
     let mut display_config =
-        drm::DisplayConfig::detect_with_preference(&drm_device, cfg.display.prefer_external)
-            .context("Failed to detect display configuration")?;
+        drm::DisplayConfig::detect_with_preference(
+            &drm_device,
+            cfg.display.prefer_external,
+            cfg.display.preferred_mode.as_deref(),
+        )
+        .context("Failed to detect display configuration")?;
 
     info!(
         "Display: {}x{} (external: {})",
@@ -2777,6 +2781,7 @@ Make sure seatd/logind is running and you're on an active VT."
                             match drm::DisplayConfig::detect_with_preference(
                                 &drm_device,
                                 cfg.display.prefer_external,
+                                cfg.display.preferred_mode.as_deref(),
                             ) {
                                 Ok(new_config) => {
                                     if new_config.connector_handle
