@@ -60,6 +60,7 @@ mod mem_track;
 static MEM_TRACK: mem_track::Counting = mem_track::Counting;
 
 use anyhow::{anyhow, Context, Result};
+use drawing::geometry::{aa_alpha_from_distance, distance_to_segment, ellipse_sdf};
 use glow::HasContext;
 use log::{info, trace, warn};
 use std::time::{Duration, Instant};
@@ -119,122 +120,8 @@ use constants::{
 // Graphics Helper Functions
 // ============================================================================
 
-/// Smoothstep interpolation for anti-aliasing.
-/// Returns smooth transition from 0 to 1 as t goes from 0 to 1.
-/// Formula: 3t² - 2t³ (Hermite interpolation)
-#[inline]
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Compute anti-aliased alpha from signed distance.
-/// d > 0: inside shape (alpha = 1.0)
-/// d < 0: outside shape, with smooth falloff
-#[inline]
-fn aa_alpha_from_distance(d: f32, aa_width: f32) -> f32 {
-    if d >= 0.0 {
-        1.0
-    } else {
-        let t = (d / aa_width + 1.0).clamp(0.0, 1.0);
-        smoothstep(t)
-    }
-}
-
-/// Compute approximate SDF (signed distance field) for an ellipse.
-///
-/// Returns signed distance: positive inside ellipse, negative outside.
-/// Uses gradient-based approximation rather than exact Newton iteration
-/// for better performance at acceptable visual quality.
-///
-/// # Algorithm
-/// For a point P at normalized coordinates (nx, ny):
-/// 1. len = sqrt(nx² + ny²) gives distance from center in normalized space
-/// 2. In normalized space, ellipse has implicit equation: x² + y² = 1
-/// 3. len - 1.0 gives approximate distance (exact for circles)
-/// 4. Scale by gradient correction factor k to account for non-uniform stretch
-///
-/// The gradient correction k = (rx * ry) / (rx * |ny| + ry * |nx|)
-/// approximates the local gradient magnitude of the implicit function.
-///
-/// # Arguments
-/// * `nx`, `ny` - Normalized coordinates (point / radius)
-/// * `rx`, `ry` - Ellipse radii (used for gradient correction)
-/// * `len` - Length of normalized vector sqrt(nx² + ny²), precomputed for efficiency
-///
-/// # Note
-/// This is an approximation. For exact ellipse SDF, iterative methods
-/// like Newton's method are needed, but this is fast and visually sufficient.
-#[inline]
-fn ellipse_sdf(nx: f32, ny: f32, rx: f32, ry: f32, len: f32) -> f32 {
-    if len <= 0.001 {
-        // Point at center: inside by the smaller radius
-        return -rx.min(ry);
-    }
-    // Gradient-based correction factor for non-circular ellipses
-    let k = (rx * ry) / (rx * ny.abs() + ry * nx.abs()).max(0.001);
-    // Distance in normalized space, scaled by gradient correction
-    (len - 1.0) * k.min(rx.min(ry))
-}
-
-/// Calculate shortest distance from point P to line segment AB.
-///
-/// Used for anti-aliased outline rendering of powerline triangle shapes.
-///
-/// # Algorithm
-/// Uses point-to-line projection to find the closest point on segment AB:
-///
-/// 1. Compute vectors: v = B - A (segment direction), w = P - A (point offset)
-/// 2. Project P onto infinite line AB: t = dot(v, w) / dot(v, v)
-/// 3. Clamp t to [0, 1] to stay within segment
-/// 4. Return distance from P to the clamped projection point
-///
-/// # Geometric Cases
-/// - t < 0 (c1 <= 0): Point projects before segment start A → return |PA|
-/// - t > 1 (c2 <= c1): Point projects after segment end B → return |PB|
-/// - 0 <= t <= 1: Point projects within segment → return perpendicular distance
-///
-/// # Arguments
-/// * `px`, `py` - Point coordinates
-/// * `ax`, `ay` - Segment start (A)
-/// * `bx`, `by` - Segment end (B)
-///
-/// # Reference
-/// <https://en.wikipedia.org/wiki/Distance_from_a_point_to_a_line>
-#[inline]
-fn distance_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let vx = bx - ax; // Segment direction vector
-    let vy = by - ay;
-    let wx = px - ax; // Vector from segment start to point
-    let wy = py - ay;
-
-    // c1 = dot(v, w): projection of w onto v (unnormalized)
-    let c1 = vx * wx + vy * wy;
-    if c1 <= 0.0 {
-        // Point projects before segment start: closest point is A
-        return (wx * wx + wy * wy).sqrt();
-    }
-
-    // c2 = dot(v, v) = |v|²: squared length of segment
-    let c2 = vx * vx + vy * vy;
-    if c2 <= c1 {
-        // Point projects after segment end: closest point is B
-        let dx = px - bx;
-        let dy = py - by;
-        return (dx * dx + dy * dy).sqrt();
-    }
-
-    // Point projects within segment: compute perpendicular distance
-    // t = c1 / c2 is the normalized projection parameter (0 <= t <= 1)
-    let t = c1 / c2;
-    let proj_x = ax + t * vx;
-    let proj_y = ay + t * vy;
-    let dx = px - proj_x;
-    let dy = py - proj_y;
-    (dx * dx + dy * dy).sqrt()
-}
 
 /// sRGB to linear conversion (same calculation as shader)
-#[allow(dead_code)]
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
@@ -243,14 +130,20 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-/// Linear to sRGB conversion (same calculation as shader)
-#[allow(dead_code)]
-fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.0031308 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
+fn lcd_mix_for_colors(fg: [f32; 4], bg: [f32; 3]) -> f32 {
+    let bg_chroma = bg[0].max(bg[1]).max(bg[2]) - bg[0].min(bg[1]).min(bg[2]);
+    let mut lcd_mix = ((bg_chroma - 0.06) / 0.14).clamp(0.0, 1.0);
+    let fg_luma = 0.2126 * srgb_to_linear(fg[0])
+        + 0.7152 * srgb_to_linear(fg[1])
+        + 0.0722 * srgb_to_linear(fg[2]);
+    let bg_luma = 0.2126 * srgb_to_linear(bg[0])
+        + 0.7152 * srgb_to_linear(bg[1])
+        + 0.0722 * srgb_to_linear(bg[2]);
+    let contrast = (fg_luma - bg_luma).abs();
+    let contrast_factor = 1.0 - ((contrast - 0.30) / 0.30).clamp(0.0, 1.0);
+    lcd_mix = (lcd_mix * contrast_factor).clamp(0.0, 1.0);
+    let bright = ((bg_luma - 0.70) / 0.20).clamp(0.0, 1.0);
+    lcd_mix.max(bright * 0.75).clamp(0.0, 0.85)
 }
 
 /// Check if character is a Powerline, block, or rounded corner transition glyph
@@ -1186,6 +1079,15 @@ fn save_screenshot(
         flipped[dst_row..dst_row + row_size].copy_from_slice(&pixels[src_row..src_row + row_size]);
     }
 
+    // The framebuffer alpha channel is not opacity: the glyph shader writes
+    // glyph coverage into it while writing the final opaque color into RGB.
+    // Saving that alpha makes the PNG translucent, so viewers composite it
+    // over white/checkerboard backgrounds and the image appears to have
+    // random bright patches. A terminal screenshot is always opaque.
+    for pixel in flipped.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+
     // Generate filename
     let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
     let path = format!("{}/ncon_screenshot_{}.png", screenshot_dir, timestamp);
@@ -1202,9 +1104,29 @@ fn save_screenshot(
     Ok(())
 }
 
+fn tab_label(index: usize, title: &str) -> String {
+    if title.is_empty() {
+        format!("{}:Tab {}", index + 1, index + 1)
+    } else {
+        format!("{}:{}", index + 1, title)
+    }
+}
+
+fn tab_width(label: &str, cell_w: f32) -> f32 {
+    let text_w = unicode_width::UnicodeWidthStr::width(label) as f32 * cell_w;
+    (text_w + cell_w * 2.0).min(200.0)
+}
+
 /// Truncate a string to fit within `max_cols` display columns.
 /// CJK characters count as 2 columns. Appends "…" if truncated.
 fn truncate_to_width(s: &str, max_cols: usize) -> String {
+    if unicode_width::UnicodeWidthStr::width(s) <= max_cols {
+        return s.to_string();
+    }
+    if max_cols == 0 {
+        return String::new();
+    }
+
     let mut result = String::new();
     let mut cols = 0;
     for ch in s.chars() {
@@ -2253,11 +2175,11 @@ Make sure seatd/logind is running and you're on an active VT."
     let drm_master_wait_start = Instant::now();
 
     // Appearance colors (from config, may be overridden by OSC 10/11)
-    let config_bg = cfg.appearance.background_rgb();
-    let config_fg = cfg.appearance.foreground_rgb();
-    let config_cursor = cfg.appearance.cursor_rgb();
-    let config_selection = cfg.appearance.selection_rgb();
-    let config_cursor_opacity = cfg.appearance.cursor_opacity;
+    let mut config_bg = cfg.appearance.background_rgb();
+    let mut config_fg = cfg.appearance.foreground_rgb();
+    let mut config_cursor = cfg.appearance.cursor_rgb();
+    let mut config_selection = cfg.appearance.selection_rgb();
+    let mut config_cursor_opacity = cfg.appearance.cursor_opacity;
 
     'main_loop: loop {
         // Idle blanking: DPMS off after `blank_after` without input. Output does
@@ -2330,16 +2252,10 @@ Make sure seatd/logind is running and you're on an active VT."
 
         // Pre-compute tab hit rects for mouse click detection (before borrowing term)
         let tab_hit_rects: Vec<(usize, f32, f32)> = if tab_bar_visible {
-            let pad = cell_w * 2.0;
             let sep_w = 1.0_f32;
             let mut tx = 0.0_f32;
             tab_mgr.tabs.iter().enumerate().map(|(i, tab)| {
-                let label_len = if tab.title.is_empty() {
-                    format!("{}:Tab {}", i + 1, i + 1).chars().count()
-                } else {
-                    format!("{}:{}", i + 1, tab.title).chars().count()
-                };
-                let tab_w = (label_len as f32 * cell_w + pad * 2.0).min(200.0);
+                let tab_w = tab_width(&tab_label(i, &tab.title), cell_w);
                 let x_start = tx;
                 tx += tab_w + sep_w;
                 (i, x_start, x_start + tab_w)
@@ -2664,7 +2580,7 @@ Make sure seatd/logind is running and you're on an active VT."
         if now.duration_since(last_blink_toggle).as_millis() >= CURSOR_BLINK_INTERVAL_MS as u128 {
             cursor_blink_visible = !cursor_blink_visible;
             last_blink_toggle = now;
-            // Cursor is drawn outside FBO, so only needs_redraw (for blit+cursor overlay)
+            term.grid.mark_blinking_rows_dirty();
             needs_redraw = true;
         }
 
@@ -2732,6 +2648,12 @@ Make sure seatd/logind is running and you're on an active VT."
 
                 // Update IME disable app list
                 cfg = new_cfg;
+                config_bg = cfg.appearance.background_rgb();
+                config_fg = cfg.appearance.foreground_rgb();
+                config_cursor = cfg.appearance.cursor_rgb();
+                config_selection = cfg.appearance.selection_rgb();
+                config_cursor_opacity = cfg.appearance.cursor_opacity;
+                term.grid.mark_all_dirty();
 
                 // Values that are snapshotted before the loop have to be derived
                 // again here, otherwise a config edit silently needs a restart
@@ -2970,7 +2892,7 @@ Make sure seatd/logind is running and you're on an active VT."
 
                 // Screenshot (configurable)
                 if kb_screenshot.matches(ctrl, shift, alt, raw.keycode, keysym) {
-                    // Set screenshot flag (execute after rendering)
+                    term.grid.mark_all_dirty();
                     take_screenshot = true;
                     needs_redraw = true;
                     continue;
@@ -4164,6 +4086,7 @@ Make sure seatd/logind is running and you're on an active VT."
         // Cursor is drawn outside FBO (after blit), so no need to mark cursor rows dirty
 
         // Bind FBO for rendering
+        let atlas_generation = glyph_atlas.generation();
         fbo.bind(gl);
 
         // === Advance image animations ===
@@ -4215,17 +4138,11 @@ Make sure seatd/logind is running and you're on an active VT."
         // Capture tab bar info (title, is_active, x_start, x_end) when 2+ tabs
         // Each tab width is content-based (text width + padding), max 200px
         let tab_bar_info: Vec<(String, bool, f32, f32)> = if tab_mgr.tab_count() > 1 {
-            let pad = cell_w * 2.0; // padding on each side
             let sep_w = 1.0_f32; // separator width
             let mut x = 0.0_f32;
             tab_mgr.tabs.iter().enumerate().map(|(i, tab)| {
-                let label = if tab.title.is_empty() {
-                    format!("{}:Tab {}", i + 1, i + 1)
-                } else {
-                    format!("{}:{}", i + 1, tab.title)
-                };
-                let text_w = label.chars().count() as f32 * cell_w;
-                let tab_w = (text_w + pad * 2.0).min(200.0);
+                let label = tab_label(i, &tab.title);
+                let tab_w = tab_width(&label, cell_w);
                 let x_start = x;
                 let x_end = x + tab_w;
                 x = x_end + sep_w;
@@ -5497,30 +5414,7 @@ Make sure seatd/logind is running and you're on an active VT."
                                 glyph_atlas.ensure_glyph(first_char);
                                 let baseline_y = (y + ascent).round();
 
-                                // Apply same lcd_mix logic as normal text
-                                let srgb_to_linear = |c: f32| -> f32 {
-                                    if c <= 0.04045 {
-                                        c / 12.92
-                                    } else {
-                                        ((c + 0.055) / 1.055).powf(2.4)
-                                    }
-                                };
-                                let bg_chroma =
-                                    bg[0].max(bg[1]).max(bg[2]) - bg[0].min(bg[1]).min(bg[2]);
-                                let mut lcd_mix = ((bg_chroma - 0.06) / 0.14).clamp(0.0, 1.0);
-                                let fg_luma = 0.2126 * srgb_to_linear(fg[0])
-                                    + 0.7152 * srgb_to_linear(fg[1])
-                                    + 0.0722 * srgb_to_linear(fg[2]);
-                                let bg_luma = 0.2126 * srgb_to_linear(bg[0])
-                                    + 0.7152 * srgb_to_linear(bg[1])
-                                    + 0.0722 * srgb_to_linear(bg[2]);
-                                let contrast = (fg_luma - bg_luma).abs();
-                                let contrast_factor =
-                                    1.0 - ((contrast - 0.30) / 0.30).clamp(0.0, 1.0);
-                                lcd_mix = (lcd_mix * contrast_factor).clamp(0.0, 1.0);
-                                let bright = ((bg_luma - 0.70) / 0.20).clamp(0.0, 1.0);
-                                lcd_mix = lcd_mix.max(bright * 0.75);
-                                lcd_mix = lcd_mix.clamp(0.0, 0.85);
+                                let lcd_mix = lcd_mix_for_colors(fg, bg);
 
                                 text_renderer.push_text_with_bg_lcd(
                                     grapheme,
@@ -5583,37 +5477,7 @@ Make sure seatd/logind is running and you're on an active VT."
 
                         let baseline_y = (y + ascent).round();
 
-                        // Calculate LCD mix factor for colored backgrounds
-                        // Uses gradual mixing (0.0-0.7) instead of binary on/off
-                        let bg_chroma = bg[0].max(bg[1]).max(bg[2]) - bg[0].min(bg[1]).min(bg[2]);
-
-                        // chroma <= 0.06: full LCD, chroma >= 0.20: max reduction
-                        let mut lcd_mix = ((bg_chroma - 0.06) / 0.14).clamp(0.0, 1.0);
-
-                        // Preserve LCD when fg/bg contrast is high (text remains sharp)
-                        let srgb_to_linear = |c: f32| -> f32 {
-                            if c <= 0.04045 {
-                                c / 12.92
-                            } else {
-                                ((c + 0.055) / 1.055).powf(2.4)
-                            }
-                        };
-                        let fg_luma = 0.2126 * srgb_to_linear(fg[0])
-                            + 0.7152 * srgb_to_linear(fg[1])
-                            + 0.0722 * srgb_to_linear(fg[2]);
-                        let bg_luma = 0.2126 * srgb_to_linear(bg[0])
-                            + 0.7152 * srgb_to_linear(bg[1])
-                            + 0.0722 * srgb_to_linear(bg[2]);
-                        let contrast = (fg_luma - bg_luma).abs();
-                        // High contrast (>0.60) -> reduce lcd_mix, low contrast -> keep lcd_mix
-                        let contrast_factor = 1.0 - ((contrast - 0.30) / 0.30).clamp(0.0, 1.0);
-
-                        lcd_mix = (lcd_mix * contrast_factor).clamp(0.0, 1.0);
-
-                        // 明るい背景は必ずLCD抑制を効かせる (contrast_factorが0でも無効化されない)
-                        let bright = ((bg_luma - 0.70) / 0.20).clamp(0.0, 1.0);
-                        lcd_mix = lcd_mix.max(bright * 0.75);
-                        lcd_mix = lcd_mix.clamp(0.0, 0.85);
+                        let lcd_mix = lcd_mix_for_colors(fg, bg);
 
                         // Try ligature rendering via shaped glyph map
                         let mut ligature_drawn = false;
@@ -6531,25 +6395,6 @@ Make sure seatd/logind is running and you're on an active VT."
 
         // Bell flash is drawn after FBO blit (outside FBO cache)
 
-        // === Screenshot ===
-        if take_screenshot {
-            take_screenshot = false;
-            let user_home = term.user_home_dir();
-            if let Err(e) = save_screenshot(
-                gl,
-                screen_w,
-                screen_h,
-                &cfg.paths.screenshot_dir,
-                user_home.as_deref(),
-            ) {
-                log::warn!("Screenshot save failed: {}", e);
-            } else {
-                // Flash on success
-                bell_flash_until =
-                    Some(std::time::Instant::now() + Duration::from_millis(BELL_FLASH_DURATION_MS));
-            }
-        }
-
         // === Pane dividers (drawn in FBO, after all pane content) ===
         // Only draw divider lines between panes (not around outer edges)
         if !pane_dividers.is_empty() && any_content_dirty {
@@ -6622,8 +6467,8 @@ Make sure seatd/logind is running and you're on an active VT."
                     rgb(tab_bar_bg)
                 };
                 let pad = cell_w;
-                let max_chars = ((tab_w - pad * 2.0) / cell_w).floor().max(0.0) as usize;
-                let display_title: String = label.chars().take(max_chars).collect();
+                let max_cols = ((tab_w - pad * 2.0) / cell_w).floor().max(0.0) as usize;
+                let display_title = truncate_to_width(label, max_cols);
                 let text_x = x_start + pad;
                 for ch in display_title.chars() {
                     glyph_atlas.ensure_glyph(ch);
@@ -7138,6 +6983,42 @@ Make sure seatd/logind is running and you're on an active VT."
             text_renderer.flush(gl, &glyph_atlas, screen_w, screen_h);
         }
 
+        let atlas_recycled = glyph_atlas.generation() != atlas_generation;
+        let _ = term;
+        if atlas_recycled {
+            for tab in &mut tab_mgr.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.terminal.grid.mark_all_dirty();
+                }
+            }
+            needs_redraw = true;
+        }
+        let term = tab_mgr.active_terminal();
+
+        // === Screenshot ===
+        // Capture after the FBO has been blitted to the default framebuffer and
+        // every direct-to-screen overlay (tab bar, toasts, cursor) has been
+        // drawn, so the PNG matches the frame the user actually sees. Reading
+        // earlier while the FBO was still bound only captured the cached
+        // terminal layer.
+        if take_screenshot && glyph_atlas.generation() == atlas_generation {
+            take_screenshot = false;
+            let user_home = term.user_home_dir();
+            if let Err(e) = save_screenshot(
+                gl,
+                screen_w,
+                screen_h,
+                &cfg.paths.screenshot_dir,
+                user_home.as_deref(),
+            ) {
+                log::warn!("Screenshot save failed: {}", e);
+            } else {
+                // Flash on success
+                bell_flash_until =
+                    Some(std::time::Instant::now() + Duration::from_millis(BELL_FLASH_DURATION_MS));
+            }
+        }
+
         // === Bell flash (visual bell) - outside FBO cache ===
         if bell_flash_until.is_some() {
             // Light up screen edges (border only)
@@ -7254,4 +7135,34 @@ Make sure seatd/logind is running and you're on an active VT."
 
     info!("ncon terminated");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tab_label, tab_width, truncate_to_width};
+
+    #[test]
+    fn tab_width_uses_display_columns() {
+        assert_eq!(tab_width(&tab_label(0, "Tab 1"), 10.0), 90.0);
+        assert_eq!(tab_width(&tab_label(0, "终端"), 10.0), 80.0);
+        assert_eq!(tab_width(&"a".repeat(30), 10.0), 200.0);
+    }
+
+    #[test]
+    fn truncate_to_width_preserves_text_that_fits() {
+        assert_eq!(truncate_to_width("1:Tab 1", 7), "1:Tab 1");
+        assert_eq!(truncate_to_width("1:终端", 6), "1:终端");
+    }
+
+    #[test]
+    fn truncate_to_width_counts_display_columns() {
+        assert_eq!(truncate_to_width("abcdef", 4), "abc…");
+        assert_eq!(truncate_to_width("1:终端", 5), "1:终…");
+        assert_eq!(truncate_to_width("a中b", 2), "a…");
+    }
+
+    #[test]
+    fn truncate_to_width_handles_zero_columns() {
+        assert_eq!(truncate_to_width("abc", 0), "");
+    }
 }

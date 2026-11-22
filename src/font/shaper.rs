@@ -185,13 +185,17 @@ impl TextShaper {
 
         let infos = glyph_buffer.glyph_infos();
 
-        for (i, info) in infos.iter().enumerate() {
+        let mut order: Vec<usize> = (0..infos.len()).collect();
+        order.sort_by_key(|&i| infos[i].cluster);
+
+        for (i, &info_index) in order.iter().enumerate() {
+            let info = &infos[info_index];
             let glyph_id = info.glyph_id as u16;
             let cluster = info.cluster;
 
             // Calculate cell_span: difference from next glyph's cluster
-            let next_cluster = if i + 1 < infos.len() {
-                infos[i + 1].cluster
+            let next_cluster = if i + 1 < order.len() {
+                infos[order[i + 1]].cluster
             } else {
                 // Last glyph: columns to segment end
                 // Safety: segment_cols_buf is never empty here because we checked
@@ -204,7 +208,7 @@ impl TextShaper {
                     + 1) as u32
             };
 
-            let cell_span = (next_cluster - cluster).max(1) as u8;
+            let cell_span = next_cluster.saturating_sub(cluster).max(1) as u8;
 
             // Identify original character (cluster is column number)
             let ch = self

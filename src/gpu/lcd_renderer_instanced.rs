@@ -400,13 +400,23 @@ impl LcdTextRendererInstanced {
         }
     }
 
-    /// Add text string (using default background, LCD enabled)
+    /// Add UI text using terminal display-column advances.
     #[allow(dead_code)]
     pub fn push_text(&mut self, text: &str, x: f32, y: f32, fg: [f32; 4], atlas: &LcdGlyphAtlas) {
-        self.push_text_with_bg_lcd(text, x, y, fg, self.default_bg, 0.0, atlas);
+        self.push_text_impl(
+            text,
+            x,
+            y,
+            fg,
+            self.default_bg,
+            0.0,
+            crate::font::lcd_atlas::FontStyle::Regular,
+            true,
+            atlas,
+        );
     }
 
-    /// Add text string with specific background (LCD enabled)
+    /// Add UI text with a specific background and terminal display-column advances.
     pub fn push_text_with_bg(
         &mut self,
         text: &str,
@@ -416,10 +426,20 @@ impl LcdTextRendererInstanced {
         bg: [f32; 3],
         atlas: &LcdGlyphAtlas,
     ) {
-        self.push_text_with_bg_lcd(text, x, y, fg, bg, 0.0, atlas);
+        self.push_text_impl(
+            text,
+            x,
+            y,
+            fg,
+            bg,
+            0.0,
+            crate::font::lcd_atlas::FontStyle::Regular,
+            true,
+            atlas,
+        );
     }
 
-    /// Add text string with specific background and LCD disable flag
+    /// Add grid text with specific background and LCD disable flag.
     pub fn push_text_with_bg_lcd(
         &mut self,
         text: &str,
@@ -430,39 +450,20 @@ impl LcdTextRendererInstanced {
         lcd_disable: f32,
         atlas: &LcdGlyphAtlas,
     ) {
-        let mut cursor_x = x;
-        for ch in text.chars() {
-            let x_frac = cursor_x.fract();
-            let x_frac = if x_frac < 0.0 { x_frac + 1.0 } else { x_frac };
-
-            if let Some(glyph) = atlas.get_glyph_phased(ch, x_frac) {
-                let phase_offset = atlas.phase_offset(x_frac);
-
-                // Fix underscore position: don't let it go too far below baseline
-                // Clamp bearing_y to at most ~6% of ascent below baseline (scales with font size)
-                if ch == '_' && glyph.bearing_y < 0.0 {
-                    let min_bearing = -(atlas.ascent * 0.06);
-                    let adjusted_bearing = glyph.bearing_y.max(min_bearing);
-                    self.push_glyph_info_with_adjusted_bearing(
-                        glyph,
-                        cursor_x + phase_offset,
-                        y,
-                        adjusted_bearing,
-                        fg,
-                        bg,
-                        lcd_disable,
-                    );
-                } else {
-                    self.push_glyph_info(glyph, cursor_x + phase_offset, y, fg, bg, lcd_disable);
-                }
-                cursor_x += glyph.advance;
-            } else {
-                cursor_x += atlas.cell_width;
-            }
-        }
+        self.push_text_impl(
+            text,
+            x,
+            y,
+            fg,
+            bg,
+            lcd_disable,
+            crate::font::lcd_atlas::FontStyle::Regular,
+            false,
+            atlas,
+        );
     }
 
-    /// Add text string with specific style (bold/italic/bold_italic)
+    /// Add grid text with a specific style.
     pub fn push_text_with_bg_lcd_styled(
         &mut self,
         text: &str,
@@ -474,13 +475,40 @@ impl LcdTextRendererInstanced {
         style: crate::font::lcd_atlas::FontStyle,
         atlas: &LcdGlyphAtlas,
     ) {
+        self.push_text_impl(text, x, y, fg, bg, lcd_disable, style, false, atlas);
+    }
+
+    fn push_text_impl(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        fg: [f32; 4],
+        bg: [f32; 3],
+        lcd_disable: f32,
+        style: crate::font::lcd_atlas::FontStyle,
+        fixed_pitch: bool,
+        atlas: &LcdGlyphAtlas,
+    ) {
         let mut cursor_x = x;
         for ch in text.chars() {
             let x_frac = cursor_x.fract();
             let x_frac = if x_frac < 0.0 { x_frac + 1.0 } else { x_frac };
+            let glyph = if matches!(style, crate::font::lcd_atlas::FontStyle::Regular) {
+                atlas.get_glyph_phased(ch, x_frac)
+            } else {
+                atlas.get_glyph_styled(ch, x_frac, style)
+            };
+            let column_advance = atlas.cell_width
+                * unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as f32;
 
-            if let Some(glyph) = atlas.get_glyph_styled(ch, x_frac, style) {
+            if let Some(glyph) = glyph {
                 let phase_offset = atlas.phase_offset(x_frac);
+                let advance = if fixed_pitch {
+                    column_advance
+                } else {
+                    glyph.advance
+                };
 
                 if ch == '_' && glyph.bearing_y < 0.0 {
                     let min_bearing = -(atlas.ascent * 0.06);
@@ -497,9 +525,9 @@ impl LcdTextRendererInstanced {
                 } else {
                     self.push_glyph_info(glyph, cursor_x + phase_offset, y, fg, bg, lcd_disable);
                 }
-                cursor_x += glyph.advance;
+                cursor_x += advance;
             } else {
-                cursor_x += atlas.cell_width;
+                cursor_x += column_advance;
             }
         }
     }

@@ -120,6 +120,7 @@ pub struct LcdGlyphAtlas {
     // CPU-side texture data (RGB8)
     atlas_data: Vec<u8>,
     dirty: bool,
+    generation: u64,
 
     /// Enable subpixel phase rendering
     subpixel_positioning: bool,
@@ -391,6 +392,7 @@ impl LcdGlyphAtlas {
             cursor_y,
             row_height,
             atlas_data,
+            generation: 0,
             subpixel_positioning,
             italic_mode,
             italic_shear,
@@ -582,6 +584,11 @@ impl LcdGlyphAtlas {
         self.cursor_y = 0;
         self.row_height = 0;
         self.dirty = true;
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn pack_glyph(&mut self, glyph: &FtGlyph, label: &str) -> Option<GlyphInfo> {
@@ -593,6 +600,9 @@ impl LcdGlyphAtlas {
         }
 
         let pad = 4u32;
+        if bw + pad > self.atlas_width || bh > self.atlas_height {
+            return None;
+        }
 
         if self.cursor_x + bw + pad > self.atlas_width {
             self.cursor_y += self.row_height + pad;

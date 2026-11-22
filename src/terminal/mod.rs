@@ -95,6 +95,13 @@ fn has_esc_p(buf: &[u8]) -> bool {
     false
 }
 
+fn is_sixel_dcs(params: &[u8], final_byte: u8) -> bool {
+    final_byte == b'q'
+        && params
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b';')
+}
+
 /// Copy mode state
 pub struct CopyModeState {
     /// Copy mode cursor row (display coordinates)
@@ -1058,7 +1065,7 @@ impl Terminal {
                 }
                 ApcState::DcsParams => {
                     if (0x40..=0x7E).contains(&byte) {
-                        if byte == b'q' {
+                        if is_sixel_dcs(&self.apc_buffer, byte) {
                             trace!("Sixel DCS started (direct)");
                             self.dcs_handler = Some(DcsHandler::Sixel(
                                 SixelDecoder::new(),
@@ -2834,5 +2841,18 @@ impl Terminal {
         for &byte in data {
             self.vt_parser.advance(&mut performer, byte);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_sixel_dcs;
+
+    #[test]
+    fn sixel_dcs_accepts_only_numeric_parameters() {
+        assert!(is_sixel_dcs(b"", b'q'));
+        assert!(is_sixel_dcs(b"0;1;2", b'q'));
+        assert!(!is_sixel_dcs(b"+", b'q'));
+        assert!(!is_sixel_dcs(b"0;1", b'P'));
     }
 }

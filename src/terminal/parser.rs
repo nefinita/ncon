@@ -1247,6 +1247,7 @@ impl<'a> Performer<'a> {
             // Set: parse color value
             if let Some(rgb) = parse_osc_color(param) {
                 self.grid.colors.fg = Some(rgb);
+                self.grid.mark_all_dirty();
                 trace!("OSC 10: foreground color set to {:?}", rgb);
             }
         }
@@ -1276,6 +1277,7 @@ impl<'a> Performer<'a> {
             // Set: parse color value
             if let Some(rgb) = parse_osc_color(param) {
                 self.grid.colors.bg = Some(rgb);
+                self.grid.mark_all_dirty();
                 trace!("OSC 11: background color set to {:?}", rgb);
             }
         }

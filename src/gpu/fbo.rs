@@ -176,11 +176,14 @@ impl Fbo {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             gl.enable(glow::SCISSOR_TEST);
 
-            let y = (margin_y + start_row as f32 * cell_height) as i32;
-            let height = ((end_row - start_row + 1) as f32 * cell_height) as i32;
+            let top = margin_y + start_row as f32 * cell_height;
+            let bottom = margin_y + (end_row + 1) as f32 * cell_height;
+            let y = top.floor() as i32;
+            let bottom = bottom.ceil() as i32;
+            let height = bottom - y;
 
             // OpenGL scissor Y is from bottom, need to flip
-            let flipped_y = self.height as i32 - y - height;
+            let flipped_y = self.height as i32 - bottom;
             gl.scissor(0, flipped_y, self.width as i32, height);
 
             gl.clear_color(r, g, b, 1.0);

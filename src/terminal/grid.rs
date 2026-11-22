@@ -801,6 +801,18 @@ impl Grid {
         self.dirty_rows.fill(true);
     }
 
+    pub fn mark_blinking_rows_dirty(&mut self) {
+        for row in 0..self.rows {
+            let start = row * self.cols;
+            if self.cells[start..start + self.cols]
+                .iter()
+                .any(|cell| cell.attrs.contains(CellAttrs::BLINK))
+            {
+                self.mark_dirty(row);
+            }
+        }
+    }
+
     /// Check if a row is dirty
     #[inline]
     pub fn is_row_dirty(&self, row: usize) -> bool {
@@ -1055,6 +1067,7 @@ impl Grid {
         // NFC normalization
         let normalized: String = combined.nfc().collect();
         self.cell_mut(row, col).grapheme = SmolStr::new(&normalized);
+        self.mark_dirty(row);
     }
 
     /// Add ZWJ or Variation Selector to previous cell's grapheme
@@ -1118,9 +1131,9 @@ impl Grid {
                 // Advance cursor past the widened cell so next char doesn't
                 // overwrite the continuation cell (which would clear the head)
                 self.cursor_col = (col + 2).min(self.cols);
-                self.mark_dirty(row);
             }
         }
+        self.mark_dirty(row);
     }
 
     /// Try to merge Regional Indicator with previous RI to form a flag emoji.
@@ -1167,6 +1180,7 @@ impl Grid {
 
         // Update previous cell (width remains 2)
         self.cell_mut(row, col).grapheme = SmolStr::new(&flag);
+        self.mark_dirty(row);
 
         // Don't advance cursor (merged with previous cell)
         true
@@ -1304,6 +1318,7 @@ impl Grid {
 
         // Wide character doesn't fit at right edge -> fill current cell with space and move to next line
         if char_width == 2 && self.cursor_col + 1 >= self.cols {
+            self.mark_dirty(self.cursor_row);
             // Mark current row as wrapped (soft wrap for wide character)
             self.wrapped_lines[self.cursor_row] = true;
             // Fill rightmost cell with space
@@ -3348,5 +3363,45 @@ mod tests {
         // Second overlay at same position should supersede first
         assert_eq!(g.image_placements.len(), 1);
         assert_eq!(g.image_placements[0].id, 2);
+    }
+
+    #[test]
+    fn combining_character_marks_its_row_dirty() {
+        let mut g = make_grid();
+        g.put_char('た');
+        g.clear_dirty();
+        g.put_char('\u{3099}');
+        assert!(g.is_row_dirty(0));
+        assert_eq!(g.cell(0, 0).grapheme.as_str(), "だ");
+    }
+
+    #[test]
+    fn combined_emoji_mark_their_row_dirty() {
+        let mut g = make_grid();
+        g.put_char('😀');
+        g.clear_dirty();
+        g.put_char('\u{200D}');
+        assert!(g.is_row_dirty(0));
+
+        let mut g = make_grid();
+        g.put_char('🇯');
+        g.clear_dirty();
+        g.put_char('🇵');
+        assert!(g.is_row_dirty(0));
+        assert_eq!(g.cell(0, 0).grapheme.as_str(), "🇯🇵");
+    }
+
+    #[test]
+    fn wide_character_wrap_marks_vacated_cell_dirty() {
+        let mut g = Grid::with_scrollback(4, 2, 100);
+        for ch in "abc".chars() {
+            g.put_char(ch);
+        }
+        g.clear_dirty();
+        g.put_char('中');
+        assert!(g.is_row_dirty(0));
+        assert!(g.is_row_dirty(1));
+        assert_eq!(g.cell(0, 3).grapheme.as_str(), " ");
+        assert_eq!(g.cell(1, 0).grapheme.as_str(), "中");
     }
 }
