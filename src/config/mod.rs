@@ -1595,6 +1595,10 @@ impl ParsedKeybind {
             "space" => keycode == 57,
             "plus" | "=" => keycode == 13,
             "minus" | "-" => keycode == 12,
+            // Backslash: KEY_BACKSLASH on US keyboards, KEY_YEN on JIS
+            // keyboards. Shift turns it into '|' on both, so accept that
+            // spelling too.
+            "\\" | "|" => keycode == 43 || keycode == 124,
             "enter" | "return" => keycode == 28,
             "tab" => keycode == 15,
             "escape" | "esc" => keycode == 1,
@@ -1756,6 +1760,42 @@ mod tests {
         assert!(kb.ctrl);
         assert!(kb.shift);
         assert_eq!(kb.key, "c");
+    }
+
+    #[test]
+    fn test_parse_backslash_keybind() {
+        let kb = ParsedKeybind::parse("ctrl+shift+\\");
+        assert!(kb.ctrl);
+        assert!(kb.shift);
+        assert!(!kb.alt);
+        assert_eq!(kb.key, "\\");
+    }
+
+    #[test]
+    fn test_match_backslash_keybind() {
+        let kb = ParsedKeybind::parse("ctrl+shift+\\");
+
+        // US layout: KEY_BACKSLASH; Shift turns the keysym into '|'.
+        assert!(kb.matches(true, true, false, 43, 0x7c));
+        // JIS layout: the same physical key may report KEY_YEN.
+        assert!(kb.matches(true, true, false, 124, 0x5c));
+
+        // Modifiers must match exactly.
+        assert!(!kb.matches(false, true, false, 43, 0x7c));
+        assert!(!kb.matches(true, false, false, 43, 0x5c));
+        // Unrelated keys must not match.
+        assert!(!kb.matches(true, true, false, 32, 0x7c));
+    }
+
+    #[test]
+    fn test_vim_preset_split_down_is_usable() {
+        // The vim preset binds split_down to Ctrl+Shift+\ because
+        // Ctrl+Shift+D is scroll_down. That binding is only useful if the
+        // parser can actually recognize the backslash key.
+        let kb = KeybindConfig::vim_preset();
+        let bindings = ParsedKeybinds::parse(&kb.split_down);
+        assert!(bindings.matches(true, true, false, 43, 0x7c));
+        assert!(bindings.matches(true, true, false, 124, 0x5c));
     }
 
     #[test]
