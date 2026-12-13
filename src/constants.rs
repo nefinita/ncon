@@ -153,14 +153,11 @@ pub const LCD_DEFAULT_CONTRAST: f32 = 1.15;
 // UI Layout Constants
 // ============================================================================
 
-/// Shadow offset for drop shadows (IME window, progress, toast)
+/// Shadow offset for drop shadows (progress, toast)
 pub const UI_SHADOW_OFFSET: f32 = 3.0;
 
-/// Corner radius for UI panels (IME window, tabs, toast, progress)
+/// Corner radius for UI panels (toast, progress)
 pub const UI_CORNER_RADIUS: f32 = 6.0;
-
-/// Corner radius for selection highlights
-pub const UI_HIGHLIGHT_RADIUS: f32 = 4.0;
 
 // ============================================================================
 // UI Color Palette (RGBA)
@@ -178,14 +175,9 @@ pub const UI_HEADER_BG: [f32; 4] = [0.15, 0.15, 0.2, 0.98];
 /// Pane divider line color
 pub const UI_DIVIDER_COLOR: [f32; 4] = [0.3, 0.3, 0.35, 1.0];
 
-/// Tab bar background
-pub const UI_TAB_BAR_BG: [f32; 4] = [0.12, 0.12, 0.15, 1.0];
-
-/// Active tab background
-pub const UI_TAB_ACTIVE_BG: [f32; 4] = [0.2, 0.3, 0.5, 1.0];
-
-/// Active tab indicator line
-pub const UI_TAB_INDICATOR: [f32; 4] = [0.4, 0.6, 1.0, 1.0];
+/// High-contrast colors for tabs and input method overlays.
+pub const UI_BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub const UI_WHITE: [f32; 4] = [1.0; 4];
 
 /// Toast notification background
 pub const UI_TOAST_BG: [f32; 4] = [0.15, 0.18, 0.25, 0.92];
@@ -198,12 +190,6 @@ pub const UI_PROGRESS_BG: [f32; 4] = [0.12, 0.14, 0.20, 0.92];
 
 /// Copy mode status bar background
 pub const UI_COPY_MODE_BG: [f32; 4] = [0.2, 0.15, 0.1, 0.95];
-
-/// IME candidate window background
-pub const UI_CANDIDATE_BG: [f32; 4] = [0.15, 0.15, 0.18, 0.95];
-
-/// IME candidate selection highlight
-pub const UI_CANDIDATE_SEL: [f32; 4] = [0.3, 0.45, 0.7, 0.9];
 
 // ============================================================================
 // Progress State Colors

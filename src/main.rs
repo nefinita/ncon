@@ -110,9 +110,9 @@ use constants::{
     BELL_FLASH_DURATION_MS, CURSOR_BLINK_INTERVAL_MS, DOUBLE_CLICK_THRESHOLD_MS,
     LINE_THICKNESS_SCALE, MAX_DISPLAY_SCALE, MAX_FONT_SIZE, MIN_DISPLAY_SCALE, MIN_FONT_SIZE,
     OUTLINE_STROKE_HALF, PROGRESS_DEFAULT, PROGRESS_ERROR, PROGRESS_SUCCESS, PROGRESS_WARNING,
-    UI_CANDIDATE_BG, UI_CANDIDATE_SEL, UI_COPY_MODE_BG, UI_CORNER_RADIUS, UI_DIVIDER_COLOR,
-    UI_HEADER_BG, UI_HIGHLIGHT_RADIUS, UI_PANEL_BG, UI_PROGRESS_BG, UI_SHADOW_COLOR,
-    UI_SHADOW_OFFSET, UI_TAB_ACTIVE_BG, UI_TAB_BAR_BG, UI_TAB_INDICATOR, UI_TOAST_BG,
+    UI_BLACK, UI_COPY_MODE_BG, UI_CORNER_RADIUS, UI_DIVIDER_COLOR,
+    UI_HEADER_BG, UI_PANEL_BG, UI_PROGRESS_BG, UI_SHADOW_COLOR,
+    UI_SHADOW_OFFSET, UI_WHITE, UI_TOAST_BG,
     UI_TOAST_ERROR_BG, XKB_MOD_ALT, XKB_MOD_CONTROL, XKB_MOD_SHIFT,
 };
 
@@ -964,7 +964,7 @@ fn new_term_setup(
     new_term.notifications_enabled = cfg.notifications.enabled;
     new_term.allow_kitty_remote = cfg.security.allow_kitty_remote;
     tab_mgr.split(direction, new_term, available_rect);
-    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
 }
 
 /// Update text selection range with Shift+Arrow keys
@@ -1805,7 +1805,7 @@ Make sure seatd/logind is running and you're on an active VT."
         cfg.font.lcd_fringe_reduction
     );
 
-    // Create UI renderer (rounded rectangles for candidate window, etc.)
+    // Create UI renderer for rounded panels and notifications.
     let mut ui_renderer = gpu::UiRenderer::new(gl).context("Failed to initialize UI renderer")?;
 
     // Create image renderer (Sixel image rendering, etc.)
@@ -1837,14 +1837,8 @@ Make sure seatd/logind is running and you're on an active VT."
     let mut cell_w = glyph_atlas.cell_width.max(1.0);
     let mut cell_h = glyph_atlas.cell_height.max(1.0);
 
-    // Terminal margin (padding from screen edges)
-    let margin_x = 8.0_f32;
-    let margin_y = 8.0_f32;
-
-    // Calculate grid size (accounting for margins)
-    // Ensure at least 1x1 grid to prevent underflow in Grid::with_scrollback
-    let mut grid_cols = ((screen_w as f32 - margin_x * 2.0) / cell_w).max(1.0) as usize;
-    let mut grid_rows = ((screen_h as f32 - margin_y * 2.0) / cell_h).max(1.0) as usize;
+    let initial_rect = pane::layout::terminal_area(screen_w, screen_h, cell_h, false);
+    let (grid_cols, grid_rows) = initial_rect.grid_size(cell_w, cell_h);
     info!(
         "Grid size: {}x{} (cell: {:.0}x{:.0}px)",
         grid_cols, grid_rows, cell_w, cell_h
@@ -1904,14 +1898,9 @@ Make sure seatd/logind is running and you're on an active VT."
     .context("Failed to initialize terminal")?;
 
     // Wrap terminal in TabManager (pane/tab abstraction)
-    let mut available_rect = pane::PaneRect::new(
-        margin_x,
-        margin_y,
-        screen_w as f32 - margin_x * 2.0,
-        screen_h as f32 - margin_y * 2.0,
-    );
-    let mut tab_mgr = pane::tab::TabManager::new(init_term, available_rect);
+    let mut tab_mgr = pane::tab::TabManager::new(init_term, initial_rect);
     let mut prev_tab_bar_visible = false;
+    let mut font_resized = false;
 
     // Configure the initial terminal
     {
@@ -2215,20 +2204,30 @@ Make sure seatd/logind is running and you're on an active VT."
             }
         }
 
-        // Adjust available rect for tab bar (when 2+ tabs, reserve space at bottom)
         let tab_bar_visible = tab_mgr.tab_count() > 1;
-        available_rect = pane::PaneRect::new(
-            margin_x,
-            margin_y,
-            screen_w as f32 - margin_x * 2.0,
-            screen_h as f32 - margin_y * 2.0 - if tab_bar_visible { cell_h + 6.0 } else { 0.0 },
-        );
+        let available_rect = pane::layout::terminal_area(screen_w, screen_h, cell_h, tab_bar_visible);
+        let (margin_x, margin_y) = (available_rect.x, available_rect.y);
+        let (grid_cols, grid_rows) = available_rect.grid_size(cell_w, cell_h);
+        let tab_bar_y = if tab_bar_visible {
+            available_rect.y + available_rect.height
+        } else {
+            screen_h as f32
+        };
 
-        // When tab bar visibility changes, relayout all tabs to fit the new available area
-        if tab_bar_visible != prev_tab_bar_visible {
-            prev_tab_bar_visible = tab_bar_visible;
+        if tab_bar_visible != prev_tab_bar_visible || font_resized {
             tab_mgr.relayout_all(available_rect);
-            tab_mgr.resize_all_terminals_to_rects(cell_w, cell_h);
+            tab_mgr.resize_all_terminals_to_rects(available_rect, cell_w, cell_h);
+            for tab in &mut tab_mgr.tabs {
+                for pane in tab.panes.values_mut() {
+                    if font_resized {
+                        pane.terminal.set_cell_size(cell_w as u32, cell_h as u32);
+                    }
+                    pane.terminal.mark_all_dirty();
+                }
+            }
+            prev_tab_bar_visible = tab_bar_visible;
+            font_resized = false;
+            needs_redraw = true;
         }
 
         // Compute pane-aware mouse offsets before borrowing term
@@ -2593,7 +2592,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 let _ = sd_notify::notify(true, &[sd_notify::NotifyState::Stopping]);
                 break 'main_loop;
             }
-            tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+            tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
             // Mark all panes dirty so FBO is fully re-rendered
             for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                 pane.terminal.mark_all_dirty();
@@ -3039,7 +3038,7 @@ Make sure seatd/logind is running and you're on an active VT."
                         info!("Last pane closed, exiting");
                         break 'main_loop;
                     }
-                    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3086,7 +3085,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_resize_left.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let _ = term;
                     tab_mgr.active_tab_mut().resize_active(-0.05, pane::Direction::Horizontal, available_rect);
-                    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3096,7 +3095,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_resize_right.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let _ = term;
                     tab_mgr.active_tab_mut().resize_active(0.05, pane::Direction::Horizontal, available_rect);
-                    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3106,7 +3105,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_resize_up.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let _ = term;
                     tab_mgr.active_tab_mut().resize_active(-0.05, pane::Direction::Vertical, available_rect);
-                    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3116,7 +3115,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_resize_down.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let _ = term;
                     tab_mgr.active_tab_mut().resize_active(0.05, pane::Direction::Vertical, available_rect);
-                    tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3126,14 +3125,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_zoom_pane.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let _ = term;
                     tab_mgr.active_tab_mut().toggle_zoom();
-                    if tab_mgr.is_zoomed() {
-                        let cols = (available_rect.width / cell_w).floor() as usize;
-                        let rows = (available_rect.height / cell_h).floor() as usize;
-                        let t = tab_mgr.active_terminal_mut();
-                        t.resize(cols.max(1), rows.max(1));
-                    } else {
-                        tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
-                    }
+                    tab_mgr.resize_terminals_to_rects(available_rect, cell_w, cell_h);
                     for pane in tab_mgr.active_tab_mut().panes.values_mut() {
                         pane.terminal.mark_all_dirty();
                     }
@@ -3143,12 +3135,8 @@ Make sure seatd/logind is running and you're on an active VT."
                 if kb_new_tab.matches(ctrl, shift, alt, raw.keycode, keysym) {
                     let logged_uid = term.logged_in_uid();
                     let _ = term;
-                    // Size the new terminal to the pane rect it will actually
-                    // get, not to the full-screen grid: with the tab bar
-                    // visible the rect is one row shorter, and a taller grid
-                    // would draw its last row over the tab bar while the app
-                    // inside believes it has that extra row.
-                    let (new_cols, new_rows) = available_rect.grid_size(cell_w, cell_h);
+                    let new_rect = pane::layout::terminal_area(screen_w, screen_h, cell_h, true);
+                    let (new_cols, new_rows) = new_rect.grid_size(cell_w, cell_h);
                     let new_term = if let Some(uid) = logged_uid {
                         terminal::Terminal::with_scrollback_as_user(
                             new_cols, new_rows,
@@ -3166,9 +3154,7 @@ Make sure seatd/logind is running and you're on an active VT."
                         new_term.grid.set_ansi_palette(cfg.colors.to_palette());
                         new_term.notifications_enabled = cfg.notifications.enabled;
                         new_term.allow_kitty_remote = cfg.security.allow_kitty_remote;
-                        tab_mgr.new_tab(new_term, available_rect);
-                        // Same normalisation the split path does (new_term_setup).
-                        tab_mgr.resize_terminals_to_rects(cell_w, cell_h);
+                        tab_mgr.new_tab(new_term, new_rect);
                     }
                     needs_redraw = true;
                     continue 'main_loop;
@@ -3389,18 +3375,7 @@ Make sure seatd/logind is running and you're on an active VT."
                     let (new_cell_w, new_cell_h) = glyph_atlas.resize(new_size);
                     cell_w = new_cell_w.max(1.0);
                     cell_h = new_cell_h.max(1.0);
-                    grid_cols = ((screen_w as f32 - margin_x * 2.0) / cell_w).max(1.0) as usize;
-                    grid_rows = ((screen_h as f32 - margin_y * 2.0) / cell_h).max(1.0) as usize;
-                    // Resize all panes in all tabs
-                    let _ = term;
-                    tab_mgr.relayout_all(available_rect);
-                    tab_mgr.resize_all_terminals_to_rects(cell_w, cell_h);
-                    // Set cell size for all panes in all tabs
-                    for tab in &mut tab_mgr.tabs {
-                        for pane in tab.panes.values_mut() {
-                            pane.terminal.set_cell_size(cell_w as u32, cell_h as u32);
-                        }
-                    }
+                    font_resized = true;
                     emoji_atlas.resize(cell_h as u32);
                     needs_redraw = true;
                     continue 'main_loop;
@@ -3521,7 +3496,6 @@ Make sure seatd/logind is running and you're on an active VT."
                 // Tab bar click: switch tab
                 if let input::MouseEvent::ButtonPress { button, x, y, .. } = mouse {
                     if *button == input::BTN_LEFT && !tab_hit_rects.is_empty() {
-                        let tab_bar_y = screen_h as f32 - (cell_h + 6.0);
                         if *y as f32 >= tab_bar_y {
                             if let Some(idx) = tab_hit_rects.iter()
                                 .find(|(_, xs, xe)| (*x as f32) >= *xs && (*x as f32) < *xe)
@@ -3783,16 +3757,7 @@ Make sure seatd/logind is running and you're on an active VT."
                                 let (new_cell_w, new_cell_h) = glyph_atlas.resize(new_size);
                                 cell_w = new_cell_w.max(1.0);
                                 cell_h = new_cell_h.max(1.0);
-                                grid_cols = ((screen_w as f32 - margin_x * 2.0) / cell_w).max(1.0) as usize;
-                                grid_rows = ((screen_h as f32 - margin_y * 2.0) / cell_h).max(1.0) as usize;
-                                let _ = term;
-                                tab_mgr.relayout_all(available_rect);
-                                tab_mgr.resize_all_terminals_to_rects(cell_w, cell_h);
-                                for tab in &mut tab_mgr.tabs {
-                                    for pane in tab.panes.values_mut() {
-                                        pane.terminal.set_cell_size(cell_w as u32, cell_h as u32);
-                                    }
-                                }
+                                font_resized = true;
                                 emoji_atlas.resize(cell_h as u32);
                                 needs_redraw = true;
                                 continue 'main_loop;
@@ -5619,12 +5584,13 @@ Make sure seatd/logind is running and you're on an active VT."
             // Pass A: Draw background for entire preedit area (covers grid content)
             let pe_x = margin_x + pe_col as f32 * cell_w;
             let pe_w = total_cols as f32 * cell_w;
-            text_renderer.push_rect(
+            text_renderer.push_rect_with_bg(
                 pe_x,
                 pe_y,
                 pe_w,
                 cell_h,
-                [bg_color.0, bg_color.1, bg_color.2, 1.0], // Terminal background
+                UI_BLACK,
+                rgb(UI_BLACK),
                 &glyph_atlas,
             );
 
@@ -5641,12 +5607,13 @@ Make sure seatd/logind is running and you're on an active VT."
                 if is_highlight {
                     let seg_x = margin_x + (pe_col + offset_col) as f32 * cell_w;
                     let seg_w = seg_cols as f32 * cell_w;
-                    text_renderer.push_rect(
+                    text_renderer.push_rect_with_bg(
                         seg_x,
                         pe_y,
                         seg_w,
                         cell_h,
-                        [0.7, 0.7, 0.7, 1.0], // Highlight background
+                        UI_WHITE,
+                        rgb(UI_WHITE),
                         &glyph_atlas,
                     );
                 }
@@ -5657,17 +5624,7 @@ Make sure seatd/logind is running and you're on an active VT."
             offset_col = 0;
             for seg in &preedit.segments {
                 let is_highlight = (seg.format & 16) != 0;
-                let (fg, pe_bg, lcd_off) = if is_highlight {
-                    // Black text on gray highlight — disable LCD to avoid subpixel artifacts
-                    ([0.0, 0.0, 0.0, 1.0], [0.7, 0.7, 0.7], 1.0)
-                } else {
-                    // White text on terminal background — LCD enabled
-                    (
-                        [1.0, 1.0, 1.0, 1.0],
-                        [bg_color.0, bg_color.1, bg_color.2],
-                        0.0,
-                    )
-                };
+                let (fg, bg) = if is_highlight { (UI_BLACK, UI_WHITE) } else { (UI_WHITE, UI_BLACK) };
 
                 let seg_start = offset_col;
                 for ch in seg.text.chars() {
@@ -5682,8 +5639,8 @@ Make sure seatd/logind is running and you're on an active VT."
                         char_x,
                         baseline_y,
                         fg,
-                        pe_bg,
-                        lcd_off,
+                        rgb(bg),
+                        1.0,
                         &glyph_atlas,
                     );
                     offset_col += ch_w;
@@ -5694,12 +5651,13 @@ Make sure seatd/logind is running and you're on an active VT."
                     let ul_x = margin_x + (pe_col + seg_start) as f32 * cell_w;
                     let ul_w = (offset_col - seg_start) as f32 * cell_w;
                     let ul_y = pe_y + cell_h - 2.0;
-                    text_renderer.push_rect(
+                    text_renderer.push_rect_with_bg(
                         ul_x,
                         ul_y,
                         ul_w,
                         2.0,
-                        [1.0, 1.0, 1.0, 1.0],
+                        UI_WHITE,
+                        rgb(UI_WHITE),
                         &glyph_atlas,
                     );
                 }
@@ -5874,14 +5832,12 @@ Make sure seatd/logind is running and you're on an active VT."
         let selection_color = [config_selection.0, config_selection.1, config_selection.2];
         let selection_alpha = 0.35_f32;
 
-        // === Candidate window rendering (3 passes: UI background -> candidate text) ===
+        // === IME candidate window ===
         if let Some(ref cands) = candidate_state {
             if !cands.candidates.is_empty() {
                 // Layout constants
                 let padding = 8.0_f32;
                 let item_gap = 4.0_f32;
-                let corner_radius = UI_CORNER_RADIUS;
-                let highlight_radius = UI_HIGHLIGHT_RADIUS;
 
                 // Calculate candidate text width (use unwrap_or(0) for control chars)
                 let mut max_label_w = 0.0_f32;
@@ -5925,77 +5881,38 @@ Make sure seatd/logind is running and you're on an active VT."
                     win_y = (pe_row as f32 * cell_h - win_h).max(0.0);
                 }
 
-                // Pass 2: UI background rendering (rounded rectangle)
-                ui_renderer.begin();
-
-                // Drop shadow + window background
-                ui_renderer.push_shadow_rounded_rect(
-                    win_x,
-                    win_y,
-                    win_w,
-                    win_h,
-                    corner_radius,
-                    UI_CANDIDATE_BG,
-                    UI_SHADOW_OFFSET,
-                    UI_SHADOW_COLOR,
-                );
-
-                // Selection highlight
-                if cands.selected_index >= 0
-                    && (cands.selected_index as usize) < cands.candidates.len()
-                {
-                    let sel_y = win_y + padding + cands.selected_index as f32 * item_h;
-                    ui_renderer.push_rounded_rect(
-                        win_x + padding * 0.5,
-                        sel_y,
-                        win_w - padding,
-                        cell_h,
-                        highlight_radius,
-                        UI_CANDIDATE_SEL,
-                    );
-                }
-
-                ui_renderer.flush(gl, screen_w, screen_h);
-
-                // Pass 3: Candidate text rendering
                 text_renderer.begin();
-
-                // Background colors for LCD subpixel compositing
-                let win_bg = rgb(UI_CANDIDATE_BG);
-                let sel_bg = rgb(UI_CANDIDATE_SEL);
+                // A one-pixel white frame keeps the black popup visible over terminal content.
+                text_renderer.push_rect_with_bg(
+                    win_x, win_y, win_w, win_h, UI_WHITE, rgb(UI_WHITE), &glyph_atlas,
+                );
+                text_renderer.push_rect_with_bg(
+                    win_x + 1.0, win_y + 1.0, win_w - 2.0, win_h - 2.0,
+                    UI_BLACK, rgb(UI_BLACK), &glyph_atlas,
+                );
 
                 for (i, (label, text)) in cands.candidates.iter().enumerate() {
                     let is_selected = i as i32 == cands.selected_index;
                     let item_y = win_y + padding + i as f32 * item_h;
                     let baseline_y = (item_y + ascent).round();
 
-                    // Background for LCD compositing
-                    let item_bg = if is_selected { sel_bg } else { win_bg };
-
-                    // Label color
-                    let label_color = if is_selected {
-                        [0.8, 0.85, 0.9, 1.0]
-                    } else {
-                        [0.5, 0.55, 0.6, 1.0]
-                    };
-                    // Text color
-                    let text_color = if is_selected {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [0.92, 0.92, 0.95, 1.0]
-                    };
+                    if is_selected {
+                        text_renderer.push_rect_with_bg(
+                            win_x + padding * 0.5, item_y, win_w - padding, cell_h,
+                            UI_WHITE, rgb(UI_WHITE), &glyph_atlas,
+                        );
+                    }
 
                     // Label rendering
                     let label_x = win_x + padding;
                     for ch in label.chars() {
                         glyph_atlas.ensure_glyph(ch);
                     }
-                    text_renderer.push_text_with_bg(
+                    text_renderer.push_monochrome_text(
                         label,
                         label_x,
                         baseline_y,
-                        label_color,
-                        item_bg,
+                        is_selected,
                         &glyph_atlas,
                     );
 
@@ -6004,12 +5921,11 @@ Make sure seatd/logind is running and you're on an active VT."
                     for ch in text.chars() {
                         glyph_atlas.ensure_glyph(ch);
                     }
-                    text_renderer.push_text_with_bg(
+                    text_renderer.push_monochrome_text(
                         text,
                         text_x,
                         baseline_y,
-                        text_color,
-                        item_bg,
+                        is_selected,
                         &glyph_atlas,
                     );
                 }
@@ -6034,12 +5950,11 @@ Make sure seatd/logind is running and you're on an active VT."
                             .map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0))
                             .sum();
                         let ind_x = win_x + win_w - padding - ind_cols as f32 * cell_w;
-                        text_renderer.push_text_with_bg(
+                        text_renderer.push_monochrome_text(
                             indicator,
                             ind_x,
                             baseline_y,
-                            [0.5, 0.55, 0.6, 1.0],
-                            win_bg, // Use window background for LCD compositing
+                            false,
                             &glyph_atlas,
                         );
                     }
@@ -6053,7 +5968,7 @@ Make sure seatd/logind is running and you're on an active VT."
         // === Copy mode status (screen bottom) ===
         if term.copy_mode.is_some() && !search_mode {
             let bar_h = cell_h + 8.0;
-            let bar_y = screen_h as f32 - bar_h;
+            let bar_y = tab_bar_y - bar_h;
             let padding = 8.0_f32;
 
             // Background
@@ -6105,7 +6020,7 @@ Make sure seatd/logind is running and you're on an active VT."
         if search_mode {
             if let Some(ref search) = term.search {
                 let bar_h = cell_h + 8.0;
-                let bar_y = screen_h as f32 - bar_h;
+                let bar_y = tab_bar_y - bar_h;
                 let padding = 8.0_f32;
 
                 // Background
@@ -6413,59 +6328,24 @@ Make sure seatd/logind is running and you're on an active VT."
         // === Tab bar (drawn directly to screen, outside FBO) ===
         // Drawn every frame to avoid FBO caching artifacts
         if !tab_bar_info.is_empty() {
-            let tab_bar_h = cell_h + 6.0; // slightly taller than one cell
-            let tab_bar_y = screen_h as f32 - tab_bar_h;
-            let tab_bar_bg = UI_TAB_BAR_BG;
-            let indicator_h = 2.0_f32;
-            let tab_radius = UI_CORNER_RADIUS;
-            let tab_pad_v = 4.0_f32; // vertical padding for rounded tab background
-
-            // Pass 1: Full-width opaque background strip
+            let tab_bar_h = screen_h as f32 - tab_bar_y;
             text_renderer.begin();
-            text_renderer.push_rect(0.0, tab_bar_y, screen_w as f32, tab_bar_h, tab_bar_bg, &glyph_atlas);
-            text_renderer.flush(gl, &glyph_atlas, screen_w, screen_h);
+            text_renderer.push_rect_with_bg(
+                0.0, tab_bar_y, screen_w as f32, tab_bar_h, UI_BLACK, rgb(UI_BLACK), &glyph_atlas,
+            );
+            text_renderer.push_rect_with_bg(
+                0.0, tab_bar_y, screen_w as f32, 1.0, UI_WHITE, rgb(UI_WHITE), &glyph_atlas,
+            );
 
-            // Pass 2: Rounded tab backgrounds via UiRenderer (SDF shader)
-            ui_renderer.begin();
-            for (_, is_active, x_start, x_end) in &tab_bar_info {
-                if *is_active {
-                    let tab_w = x_end - x_start;
-                    ui_renderer.push_rounded_rect(
-                        *x_start + 2.0, tab_bar_y + tab_pad_v,
-                        tab_w - 4.0, tab_bar_h - tab_pad_v,
-                        tab_radius, UI_TAB_ACTIVE_BG,
-                    );
-                }
-            }
-            ui_renderer.flush(gl, screen_w, screen_h);
-
-            // Pass 3: Active indicator line + text labels
-            text_renderer.begin();
-            for (_, is_active, x_start, x_end) in &tab_bar_info {
-                if *is_active {
-                    let tab_w = x_end - x_start;
-                    text_renderer.push_rect(
-                        *x_start + 2.0, tab_bar_y + tab_bar_h - indicator_h,
-                        tab_w - 4.0, indicator_h,
-                        UI_TAB_INDICATOR, &glyph_atlas,
-                    );
-                }
-            }
-            // Text labels with per-character background (LCD renderer handles bg natively)
             let ascent = glyph_atlas.ascent;
-            let text_baseline_y = tab_bar_y + (tab_bar_h + ascent) * 0.5;
+            let text_baseline_y = tab_bar_y + (tab_bar_h - cell_h) * 0.5 + ascent;
             for (label, is_active, x_start, x_end) in &tab_bar_info {
                 let tab_w = x_end - x_start;
-                let fg = if *is_active {
-                    [1.0, 1.0, 1.0, 1.0]
-                } else {
-                    [0.6, 0.6, 0.6, 1.0]
-                };
-                let char_bg = if *is_active {
-                    rgb(UI_TAB_ACTIVE_BG)
-                } else {
-                    rgb(tab_bar_bg)
-                };
+                if *is_active {
+                    text_renderer.push_rect_with_bg(
+                        *x_start, tab_bar_y, tab_w, tab_bar_h, UI_WHITE, rgb(UI_WHITE), &glyph_atlas,
+                    );
+                }
                 let pad = cell_w;
                 let max_cols = ((tab_w - pad * 2.0) / cell_w).floor().max(0.0) as usize;
                 let display_title = truncate_to_width(label, max_cols);
@@ -6473,9 +6353,8 @@ Make sure seatd/logind is running and you're on an active VT."
                 for ch in display_title.chars() {
                     glyph_atlas.ensure_glyph(ch);
                 }
-                text_renderer.push_text_with_bg(
-                    &display_title, text_x, text_baseline_y.round(),
-                    fg, char_bg, &glyph_atlas,
+                text_renderer.push_monochrome_text(
+                    &display_title, text_x, text_baseline_y.round(), *is_active, &glyph_atlas,
                 );
             }
             glyph_atlas.upload_if_dirty(gl);
@@ -6488,11 +6367,7 @@ Make sure seatd/logind is running and you're on an active VT."
             let toast_h = cell_h * 2.0 + 12.0;
             let progress_bar_h = 24.0_f32;
             let toast_x = screen_w as f32 - toast_w - 12.0;
-            let mut toast_y = screen_h as f32 - 12.0;
-            // Avoid overlap with tab bar
-            if !tab_bar_info.is_empty() {
-                toast_y -= cell_h + 6.0;
-            }
+            let mut toast_y = tab_bar_y - 12.0;
             if search_mode {
                 toast_y -= cell_h + 8.0;
             }
@@ -6538,10 +6413,7 @@ Make sure seatd/logind is running and you're on an active VT."
             let toast_bg = rgb(UI_TOAST_BG);
 
             // Reset toast_y for text pass
-            toast_y = screen_h as f32 - 12.0;
-            if !tab_bar_info.is_empty() {
-                toast_y -= cell_h + 6.0;
-            }
+            toast_y = tab_bar_y - 12.0;
             if search_mode {
                 toast_y -= cell_h + 8.0;
             }
@@ -6642,10 +6514,7 @@ Make sure seatd/logind is running and you're on an active VT."
                 emoji_renderer.begin();
 
                 // Reset toast_y for emoji pass
-                let mut emoji_toast_y = screen_h as f32 - 12.0;
-                if !tab_bar_info.is_empty() {
-                    emoji_toast_y -= cell_h + 6.0;
-                }
+                let mut emoji_toast_y = tab_bar_y - 12.0;
                 if search_mode {
                     emoji_toast_y -= cell_h + 8.0;
                 }

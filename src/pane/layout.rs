@@ -26,6 +26,21 @@ pub struct Divider {
     pub height: f32,
 }
 
+/// Fit whole rows against the bottom edge, reserving one row for a visible tab bar.
+pub fn terminal_area(width: u32, height: u32, cell_h: f32, show_tabs: bool) -> PaneRect {
+    const MARGIN: f32 = 8.0;
+    let width = (width as f32 - 2.0 * MARGIN).max(0.0);
+    let height = height as f32;
+    let rows = (height / cell_h).floor().max(1.0);
+    let grid_height = (rows * cell_h).min(height);
+    let spare = height - grid_height;
+    if show_tabs {
+        PaneRect::new(MARGIN, spare.min(MARGIN), width, (grid_height - cell_h).max(0.0))
+    } else {
+        PaneRect::new(MARGIN, spare, width, grid_height)
+    }
+}
+
 /// Calculate pixel rectangles for all panes in the tree
 pub fn calculate_layout(tree: &SplitTree, available: PaneRect) -> HashMap<PaneId, PaneRect> {
     let mut result = HashMap::new();

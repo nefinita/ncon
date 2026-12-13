@@ -92,16 +92,23 @@ mod tests {
         );
     }
 
-    /// The tab bar eats one row plus padding; the new-tab path and the resize
-    /// path must derive the same grid size from the same rect.
     #[test]
-    fn grid_size_matches_the_tab_bar_shrink() {
-        let cell_w = 11.0;
-        let cell_h = 30.0;
-        let full = PaneRect::new(8.0, 8.0, 1920.0 - 16.0, 1080.0 - 16.0);
-        assert_eq!(full.grid_size(cell_w, cell_h), (173, 35));
+    fn tab_bar_starts_after_last_addressable_row() {
+        // 1080p with 25px cells formerly left a 16px dead strip above the bar.
+        for (height, cell_h, rows) in [(1080, 25.0, 42), (1080, 30.0, 35), (1440, 27.0, 52)] {
+            let rect = layout::terminal_area(1920, height, cell_h, true);
+            assert_eq!(rect.grid_size(11.0, cell_h), (173, rows));
+            assert_eq!(rect.height, rows as f32 * cell_h);
+            assert!(height as f32 - (rect.y + rect.height) >= cell_h);
+        }
+    }
 
-        let with_bar = PaneRect::new(8.0, 8.0, 1920.0 - 16.0, 1080.0 - 16.0 - (cell_h + 6.0));
-        assert_eq!(with_bar.grid_size(cell_w, cell_h), (173, 34));
+    #[test]
+    fn last_terminal_row_reaches_screen_bottom_without_tabs() {
+        for (height, cell_h, rows) in [(1080, 25.0, 43), (1080, 30.0, 36), (1074, 25.0, 42)] {
+            let rect = layout::terminal_area(1920, height, cell_h, false);
+            assert_eq!(rect.grid_size(11.0, cell_h), (173, rows));
+            assert_eq!(rect.y + rows as f32 * cell_h, height as f32);
+        }
     }
 }

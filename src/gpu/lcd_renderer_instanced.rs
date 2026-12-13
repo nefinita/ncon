@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 use glow::HasContext;
 use log::info;
 
-use crate::constants::{LCD_DEFAULT_CONTRAST, LCD_DEFAULT_GAMMA};
+use crate::constants::{rgb, LCD_DEFAULT_CONTRAST, LCD_DEFAULT_GAMMA, UI_BLACK, UI_WHITE};
 use crate::font::lcd_atlas::{GlyphInfo, LcdGlyphAtlas};
 use crate::gpu::shader;
 
@@ -433,6 +433,33 @@ impl LcdTextRendererInstanced {
             fg,
             bg,
             0.0,
+            crate::font::lcd_atlas::FontStyle::Regular,
+            true,
+            atlas,
+        );
+    }
+
+    /// Draw fixed-pitch black-and-white UI text using grayscale antialiasing.
+    pub fn push_monochrome_text(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        inverted: bool,
+        atlas: &LcdGlyphAtlas,
+    ) {
+        let (fg, bg) = if inverted {
+            (UI_BLACK, UI_WHITE)
+        } else {
+            (UI_WHITE, UI_BLACK)
+        };
+        self.push_text_impl(
+            text,
+            x,
+            y,
+            fg,
+            rgb(bg),
+            1.0,
             crate::font::lcd_atlas::FontStyle::Regular,
             true,
             atlas,

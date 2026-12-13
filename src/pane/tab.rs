@@ -324,31 +324,28 @@ impl TabManager {
         self.active_tab().active_pane
     }
 
-    /// Check if zoom is active
-    pub fn is_zoomed(&self) -> bool {
-        self.active_tab().zoomed_pane.is_some()
-    }
-
     /// Resize all terminals in the active tab to match their pane rects
-    pub fn resize_terminals_to_rects(&mut self, cell_w: f32, cell_h: f32) {
-        Self::resize_tab_terminals(&mut self.tabs[self.active_tab], cell_w, cell_h);
+    pub fn resize_terminals_to_rects(&mut self, available: PaneRect, cell_w: f32, cell_h: f32) {
+        Self::resize_tab_terminals(&mut self.tabs[self.active_tab], available, cell_w, cell_h);
     }
 
     /// Resize all terminals in ALL tabs to match their pane rects
-    pub fn resize_all_terminals_to_rects(&mut self, cell_w: f32, cell_h: f32) {
+    pub fn resize_all_terminals_to_rects(&mut self, available: PaneRect, cell_w: f32, cell_h: f32) {
         for tab in &mut self.tabs {
-            Self::resize_tab_terminals(tab, cell_w, cell_h);
+            Self::resize_tab_terminals(tab, available, cell_w, cell_h);
         }
     }
 
-    fn resize_tab_terminals(tab: &mut Tab, cell_w: f32, cell_h: f32) {
-        let pane_ids: Vec<PaneId> = tab.panes.keys().copied().collect();
-        for pid in pane_ids {
-            if let Some(pane) = tab.panes.get_mut(&pid) {
-                let (cols, rows) = pane.rect.grid_size(cell_w, cell_h);
-                if cols != pane.terminal.grid.cols() || rows != pane.terminal.grid.rows() {
-                    pane.terminal.resize(cols, rows);
-                }
+    fn resize_tab_terminals(tab: &mut Tab, available: PaneRect, cell_w: f32, cell_h: f32) {
+        for (&pid, pane) in &mut tab.panes {
+            let rect = if tab.zoomed_pane == Some(pid) {
+                available
+            } else {
+                pane.rect
+            };
+            let (cols, rows) = rect.grid_size(cell_w, cell_h);
+            if cols != pane.terminal.grid.cols() || rows != pane.terminal.grid.rows() {
+                pane.terminal.resize(cols, rows);
             }
         }
     }
